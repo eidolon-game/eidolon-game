@@ -24,3 +24,23 @@ Running the script without `-Campaign` uses the Arena build and its existing
 authored grayboxes listed in the manifest. Verify boot, traversal, save/load
 and keyboard/controller play on the packaged build before recording a passed
 runtime gate.
+
+## Studio verification and delivery
+
+The Studio wrapper also accepts `-Campaign` on an authorized Windows build
+host. It checks the source commit, builds the editor and runs the Unreal
+automation suite before packaging.
+
+```powershell
+pwsh -NoProfile -File scripts/build/Invoke-StudioWin64.ps1 -EngineRoot "$env:UE_ROOT" -Campaign
+```
+
+The wrapper checks the launcher command, finds the staged game executable and
+cooked PAK files, and writes the following to `Saved/StudioWin64/delivery`.
+
+- `Eidolon-Campaign-Prototype-Win64-<commit>.zip` with the complete staged Windows directory.
+- `authored-maps.json` with the map list supplied to the cooker.
+- `manifest.json` with the engine version, source commit, map, test count, archive and cook input hashes.
+
+The manifest records playtest as `not run`. The current Studio Actions
+workflow continues to invoke the default Arena mode.

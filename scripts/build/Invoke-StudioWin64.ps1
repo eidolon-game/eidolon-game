@@ -1,5 +1,6 @@
 param(
-    [Parameter(Mandatory = $true)][string]$EngineRoot
+    [Parameter(Mandatory = $true)][string]$EngineRoot,
+    [switch]$Campaign
 )
 
 Set-StrictMode -Version Latest
@@ -33,15 +34,25 @@ if ($env:GITHUB_SHA -and $env:GITHUB_SHA -ne $commit) {
 }
 
 $evidence = Join-Path $root 'Saved/StudioWin64'
-$distribution = Join-Path $root 'Saved/Distribution'
-$arenaMap = Join-Path $root 'Content/Eidolon/Maps/Arena.umap'
+$distribution = if ($Campaign) {
+    Join-Path $root 'Saved/DistributionCampaignPrototype'
+} else {
+    Join-Path $root 'Saved/Distribution'
+}
 $buildOutputs = @($evidence, $distribution, (Join-Path $root 'Binaries'), (Join-Path $root 'Intermediate'))
+if ($Campaign) {
+    $authoredManifestPath = Join-Path $root 'Saved/EidolonAuthoredMaps.json'
+    $buildOutputs += $authoredManifestPath
+}
 foreach ($path in $buildOutputs) {
     if (Test-Path -LiteralPath $path) { throw "Use a fresh checkout. Existing build output: $path" }
 }
-$arenaTracked = git -C $root ls-files -- 'Content/Eidolon/Maps/Arena.umap'
-if ($LASTEXITCODE -ne 0 -or ((Test-Path -LiteralPath $arenaMap) -and -not $arenaTracked)) {
-    throw 'Unable to establish Arena provenance. Use a fresh checkout.'
+if (-not $Campaign) {
+    $arenaMap = Join-Path $root 'Content/Eidolon/Maps/Arena.umap'
+    $arenaTracked = git -C $root ls-files -- 'Content/Eidolon/Maps/Arena.umap'
+    if ($LASTEXITCODE -ne 0 -or ((Test-Path -LiteralPath $arenaMap) -and -not $arenaTracked)) {
+        throw 'Unable to establish Arena provenance. Use a fresh checkout.'
+    }
 }
 $diagnostics = Join-Path $evidence 'diagnostics'
 New-Item -ItemType Directory -Path $diagnostics | Out-Null
@@ -61,7 +72,7 @@ if ($campaignTests.Count -ne 1 -or @($tests | Where-Object { $_.state -ne 'Succe
     throw 'Automation must include Eidolon.Campaign.Rules and every reported test must succeed.'
 }
 
-& (Join-Path $root 'scripts/Package-Windows.ps1') -EngineRoot $engine 2>&1 |
+& (Join-Path $root 'scripts/Package-Windows.ps1') -EngineRoot $engine -Campaign:$Campaign 2>&1 |
     Tee-Object -FilePath (Join-Path $diagnostics 'package.log')
 $windows = Join-Path $distribution 'Windows'
 $executable = Get-Item -LiteralPath (Join-Path $windows 'Eidolon.exe')
@@ -75,22 +86,56 @@ try {
     $binary.Dispose()
 }
 
+$startupMap = '/Game/Eidolon/Maps/Arena'
+$packageName = 'Arena'
+if ($Campaign) {
+    $packageName = 'Campaign-Prototype'
+    $startupMap = '/Game/Eidolon/Maps/ValdrisPrologue'
+    $authoredManifest = Get-Content -LiteralPath $authoredManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($authoredManifest.startup_map -cne $startupMap -or $authoredManifest.maps -isnot [array] -or
+        $authoredManifest.maps.Count -eq 0 -or $authoredManifest.maps[0] -cne $startupMap) {
+        throw 'Campaign cook evidence must list Valdris Prologue as the first map.'
+    }
+    $launcher = 'Launch-Campaign-Prototype.bat'
+    $launchCommand = "Eidolon.exe $startupMap -EidolonAuthoredCampaign"
+    if ($launchCommand -cnotin @(Get-Content -LiteralPath (Join-Path $windows $launcher) -Encoding ASCII)) {
+        throw 'The packaged launcher must start the authored campaign in Valdris.'
+    }
+    $runtimePath = Join-Path $windows 'Eidolon/Binaries/Win64'
+    $runtime = @(Get-ChildItem -LiteralPath $runtimePath -Filter 'Eidolon*.exe' -File -ErrorAction SilentlyContinue |
+        Where-Object Length -gt 0)
+    $pakPath = Join-Path $windows 'Eidolon/Content/Paks'
+    $paks = @(Get-ChildItem -LiteralPath $pakPath -Filter '*.pak' -File -ErrorAction SilentlyContinue |
+        Where-Object Length -gt 0)
+    if ($runtime.Count -eq 0 -or $paks.Count -eq 0) {
+        throw 'The campaign package is missing its runtime executable or cooked PAK content.'
+    }
+}
+
 $delivery = Join-Path $evidence 'delivery'
 New-Item -ItemType Directory -Path $delivery | Out-Null
-$archiveName = "Eidolon-Arena-Win64-$commit.zip"
+$archiveName = "Eidolon-$packageName-Win64-$commit.zip"
 $archive = Join-Path $delivery $archiveName
 [System.IO.Compression.ZipFile]::CreateFromDirectory(
     $windows, $archive, [System.IO.Compression.CompressionLevel]::Optimal, $false
 )
-[ordered]@{
+$manifest = [ordered]@{
     commit = $commit
     engine = $version
     platform = 'Win64'
     configuration = 'Development'
-    map = '/Game/Eidolon/Maps/Arena'
+    map = $startupMap
     automationTestsPassed = $tests.Count
     archive = $archiveName
     sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
     playtest = 'not run'
-} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $delivery 'manifest.json')
-Write-Host "Built and packaged the Win64 Development Arena at $commit. Playtest pending."
+}
+if ($Campaign) {
+    $cookInput = Join-Path $delivery 'authored-maps.json'
+    Copy-Item -LiteralPath $authoredManifestPath -Destination $cookInput
+    $manifest['launcher'] = $launcher
+    $manifest['cook_input_manifest'] = 'authored-maps.json'
+    $manifest['cook_input_sha256'] = (Get-FileHash -LiteralPath $cookInput -Algorithm SHA256).Hash
+}
+$manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $delivery 'manifest.json') -Encoding UTF8
+Write-Host "Built and packaged the Win64 Development $packageName at $commit. Playtest pending."

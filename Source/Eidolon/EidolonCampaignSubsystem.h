@@ -11,6 +11,7 @@ namespace EidolonMirror { struct Progress; struct Event; }
 namespace EidolonPincerWinch { enum class Stage : uint8; enum class Signal : uint8; }
 namespace EidolonBranchLatch { enum class Route : uint8; }
 namespace EidolonFirstDescent { struct Event; }
+namespace EidolonCampaignEntry { struct Checkpoint; }
 
 USTRUCT(BlueprintType)
 struct FEidolonChapter
@@ -32,6 +33,7 @@ class EIDOLON_API UEidolonCampaignSubsystem : public UGameInstanceSubsystem
     GENERATED_BODY()
 public:
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    void Deinitialize() override;
     UFUNCTION(BlueprintCallable) bool NewCampaign();
     UFUNCTION(BlueprintCallable) bool LoadCampaign();
     UFUNCTION(BlueprintCallable) bool SaveCampaign();
@@ -54,7 +56,10 @@ public:
     UFUNCTION(BlueprintCallable) bool ChooseEnding(FName Ending);
     UFUNCTION(BlueprintPure) bool CanChooseEnding(FName Ending) const;
     UFUNCTION(BlueprintPure, Category="Eidolon|World") bool CanEnterWorldRegion(FName RegionId) const;
+    static bool UsesAuthoredCampaignSlot();
+    EidolonCampaignEntry::Checkpoint ReadRouteCheckpoint() const;
     int32 GetFirstDescentCursor() const;
+    bool HasVeyrEvidence() const;
     int32 GetAuthoredAbyssCompletedFloor() const;
     int32 GetAuthoredAbyssRevision() const;
     // The native map adapter attests to the specific encounter or story outcome.

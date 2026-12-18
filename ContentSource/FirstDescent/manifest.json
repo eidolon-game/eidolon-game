@@ -1,0 +1,188 @@
+{
+  "schema": 1,
+  "origin": "Original EIDOLON studio assets. All rights reserved.",
+  "layout_sha256": "6ed1c19422a6e31b783b2e80725a310bb3737a2a77f71430ed56d671c4fd5eaf",
+  "crawler_source_sha256": "9b670d65475e087e5bbc87b87c915f0e68248196b945d9095fed758ff8ee8094",
+  "blender": "4.3.2",
+  "meshes": {
+    "Veyr": {
+      "file": "SM_Descent_Veyr.glb",
+      "sha256": "9adfd48bc9c9d177ce3eb99344ef1c937971c0ea62a3b382fa91abfbef5a7a89",
+      "triangles": 14340,
+      "bounds_cm": {
+        "min": [
+          -14.55301,
+          -293.77441,
+          -0.0338
+        ],
+        "max": [
+          66.96644,
+          293.79218,
+          366.28852
+        ]
+      },
+      "error_mm": 0.0,
+      "mapped": 9
+    },
+    "Toy": {
+      "file": "SM_Descent_Toy.glb",
+      "sha256": "12716ccce9ec088abbdf3fde4059bba214f0359315e0fa031be9c58006aca459",
+      "triangles": 3244,
+      "bounds_cm": {
+        "min": [
+          -15.81,
+          -33.35827,
+          0.06257
+        ],
+        "max": [
+          15.81,
+          29.2652,
+          62.22221
+        ]
+      },
+      "error_mm": 0.0,
+      "mapped": 4
+    },
+    "Catacombs": {
+      "file": "SM_Descent_Catacombs.glb",
+      "sha256": "98d523780eac91eb0f8a7c00cafde4f4da5f81f4d092c18b8580a59fe9376b43",
+      "triangles": 89340,
+      "bounds_cm": {
+        "min": [
+          -1214.20002,
+          -914.20002,
+          -12.8
+        ],
+        "max": [
+          2014.20002,
+          514.20002,
+          318.00001
+        ]
+      },
+      "error_mm": 0.0,
+      "mapped": 5
+    },
+    "Grate": {
+      "file": "SM_Descent_Grate.glb",
+      "sha256": "cd8f83982d2592721c794fac2ab4603b1603217142f86e2ce85c06e3d97c58a7",
+      "triangles": 2460,
+      "bounds_cm": {
+        "min": [
+          -3.9,
+          -74.5,
+          0.15
+        ],
+        "max": [
+          14.0,
+          74.5,
+          239.85
+        ]
+      },
+      "error_mm": 0.0,
+      "mapped": 2
+    },
+    "Crawler": {
+      "file": "SM_Descent_Crawler.glb",
+      "sha256": "e3d57cec6e6436883ebca351aca2460beac1e31393c950ad4571bed391eff902",
+      "triangles": 30032,
+      "bounds_cm": {
+        "min": [
+          -58.47998,
+          -49.53968,
+          0.0
+        ],
+        "max": [
+          58.90995,
+          49.53968,
+          67.72193
+        ]
+      },
+      "error_mm": 0.0,
+      "mapped": 11
+    },
+    "Hall": {
+      "file": "SM_Descent_Hall.glb",
+      "sha256": "4766511fa39e8170a96b3adb41e2033f678b9cf0ce060c98964d3f556cfa25e4",
+      "triangles": 21240,
+      "bounds_cm": {
+        "min": [
+          -617.99998,
+          -580.99999,
+          0.0
+        ],
+        "max": [
+          40.0,
+          580.99999,
+          592.50002
+        ]
+      },
+      "error_mm": 0.0,
+      "mapped": 10
+    },
+    "Descent": {
+      "file": "SM_Descent_Descent.glb",
+      "sha256": "04306eeb6d2077abff0615a2707078353b106590d52f6e258d2fb95213eb810f",
+      "triangles": 6240,
+      "bounds_cm": {
+        "min": [
+          -202.0,
+          -236.15,
+          0.0
+        ],
+        "max": [
+          42.0,
+          236.15,
+          506.50001
+        ]
+      },
+      "error_mm": 0.0,
+      "mapped": 6
+    },
+    "Court": {
+      "file": "SM_Descent_Court.glb",
+      "sha256": "c0995c39a53f472b3c8cde27809234e4ab7dbe1f3aeb2a979d3ba313db92bc68",
+      "triangles": 60960,
+      "bounds_cm": {
+        "min": [
+          -1828.00007,
+          -1327.99997,
+          -9.39474
+        ],
+        "max": [
+          1828.00007,
+          1327.99997,
+          865.49997
+        ]
+      },
+      "error_mm": 0.0,
+      "mapped": 3
+    }
+  },
+  "sounds": {
+    "Family": {
+      "cue_id": "music_valdris_family",
+      "file": "music_valdris_family.wav",
+      "sha256": "375d8f8dad5fc1e97b16b6d4f4aec51ecd13c88bfd58fd0791b887d314902a46",
+      "channels": 2,
+      "sample_rate": 48000,
+      "frames": 1008000,
+      "loop": false,
+      "source": "Original composition and procedural synthesis. No external recordings.",
+      "status": "prototype"
+    },
+    "Abyss": {
+      "cue_id": "sfx_amb_abyss_floor_01",
+      "file": "sfx_amb_abyss_floor_01.wav",
+      "channels": 2,
+      "sample_rate": 48000,
+      "bits_per_sample": 16,
+      "frames": 576000,
+      "loop_start_frame": 0,
+      "loop_end_frame_exclusive": 576000,
+      "peak_sample": 8024,
+      "sha256": "51d8eb838c2d599ff79ff9d2f6b74bd317f44e06fb7f4af76e7fccaf87112f4b",
+      "source": "Original procedural synthesis. No external recordings.",
+      "status": "prototype"
+    }
+  }
+}

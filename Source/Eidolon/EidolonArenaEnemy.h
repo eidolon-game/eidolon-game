@@ -16,6 +16,15 @@ public:
     void Configure(FName Type, int32 Difficulty);
     float GetHealth() const { return Health; }
     FOnArenaEnemyDefeated OnEncounterDefeated;
+protected:
+    void SetEncounterReach(float Centimetres) { Reach = Centimetres; }
+    float GetEncounterReach() const { return Reach; }
+    bool IsInWindup() const { return bWindingUp; }
+    float RecoveryRemaining() const { return AttackCooldown; }
+    float AttackPreparation() const
+    {
+        return bWindingUp ? 1.f - FMath::Clamp(Windup / WindupDuration, 0.f, 1.f) : 0.f;
+    }
 private:
     void OnLethalDamage();
     UPROPERTY() TObjectPtr<UStaticMeshComponent> Body;

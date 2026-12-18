@@ -7,8 +7,10 @@
 #include "Dungeons/EidolonMarrowLatchRules.h"
 #include "Dungeons/EidolonMirrorRules.h"
 #include "Dungeons/EidolonPincerWinchRules.h"
-#include "Quest/EidolonFirstDescentRules.h"
+#include "Quest/EidolonDescentScene.h"
 #include "World/EidolonWorldAccess.h"
+#include "World/EidolonCampaignEntry.h"
+#include "World/EidolonCampaignProbe.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Internationalization/Culture.h"
@@ -27,11 +29,25 @@
 
 namespace
 {
+#if UE_BUILD_DEVELOPMENT
+    void TraceCampaignCheckpoint(const TCHAR* Operation, const UEidolonCampaignSave& Record)
+    {
+        if (!FParse::Param(FCommandLine::Get(), TEXT("EidolonAuthoredCampaign"))
+            || !FParse::Param(FCommandLine::Get(), TEXT("EidolonSmokeLog"))) return;
+        UE_LOG(LogTemp, Display, TEXT("EIDOLON_CHECKPOINT operation=%s chapter=%d cursor=%d revision=%d"),
+            Operation, Record.Chapter, Record.FirstDescentCursor, Record.RealityRevision);
+    }
+#endif
+
     const FString& CampaignSlot()
     {
+#if UE_BUILD_DEVELOPMENT
+        const auto& Probe = EidolonCampaignProbe::Get();
+        if (Probe.Requested) return Probe.Slot; // Invalid profile means no save IO.
+#endif
         static const FString ArenaSlot = TEXT("EidolonCampaign01");
         static const FString AuthoredSlot = TEXT("EidolonAuthoredCampaign01");
-        return FParse::Param(FCommandLine::Get(), TEXT("EidolonAuthoredCampaign")) ? AuthoredSlot : ArenaSlot;
+        return UEidolonCampaignSubsystem::UsesAuthoredCampaignSlot() ? AuthoredSlot : ArenaSlot;
     }
 
     uint8 UEidolonCampaignSave::* DrainMaskMember(int32 Floor)
@@ -47,11 +63,8 @@ namespace
 
     EidolonAbyss::Progress ReadAuthoredAbyssProgress(const UEidolonCampaignSave& Snapshot)
     {
-        // The authored tutorial already proves that the first encounter was completed.
-        const int32 TutorialFloor = Snapshot.Chapter >= EidolonAbyss::Chapter &&
-            Snapshot.FirstDescentCursor == FinalFirstDescentCursor ? 1 : 0;
-        return {FMath::Max(Snapshot.AuthoredAbyssCompletedFloor, TutorialFloor),
-            Snapshot.bAuthoredAbyssRicordaHeard};
+        return EidolonCampaignEntry::EffectiveProgress(Snapshot.Chapter, Snapshot.FirstDescentCursor,
+            {Snapshot.AuthoredAbyssCompletedFloor, Snapshot.bAuthoredAbyssRicordaHeard});
     }
 
     bool IsAuthoredAbyssMap(UWorld* World, int32 Floor)
@@ -95,7 +108,24 @@ void UEidolonCampaignSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
     LoadDefinitions();
+#if UE_BUILD_DEVELOPMENT
+    EidolonCampaignProbe::Lifecycle(TEXT("start"));
+    const auto& Probe = EidolonCampaignProbe::Get();
+    if (Probe.Requested && Probe.Slot.IsEmpty())
+        UE_LOG(LogTemp, Error, TEXT("Invalid isolated campaign profile. Save and load disabled."));
+    if (!Probe.Slot.IsEmpty())
+        UE_LOG(LogTemp, Display, TEXT("EIDOLON_QA event=slot occupied=%d"),
+            UGameplayStatics::DoesSaveGameExist(Probe.Slot, 0) ? 1 : 0);
+#endif
     if (!LoadCampaign()) NewCampaign();
+}
+
+void UEidolonCampaignSubsystem::Deinitialize()
+{
+#if UE_BUILD_DEVELOPMENT
+    EidolonCampaignProbe::Lifecycle(TEXT("stop"));
+#endif
+    Super::Deinitialize();
 }
 
 bool UEidolonCampaignSubsystem::LoadDefinitions()
@@ -161,10 +191,14 @@ bool UEidolonCampaignSubsystem::NewCampaign()
 
 bool UEidolonCampaignSubsystem::LoadCampaign()
 {
+    if (CampaignSlot().IsEmpty()) return false;
     auto* Loaded = Cast<UEidolonCampaignSave>(UGameplayStatics::LoadGameFromSlot(CampaignSlot(), 0));
     if (!IsValidCheckpoint(Loaded)) return false;
     bFirstDescentReturnRequested = false;
     State = Loaded;
+#if UE_BUILD_DEVELOPMENT
+    TraceCampaignCheckpoint(TEXT("loaded"), *Loaded);
+#endif
     return true;
 }
 
@@ -177,8 +211,20 @@ bool UEidolonCampaignSubsystem::WriteCheckpoint(UEidolonCampaignSave* Snapshot) 
 {
     if (!IsValidCheckpoint(Snapshot)) return false;
 
+    // Direct map starts must not overwrite the other mode's save file.
+    const auto* Instance = GetGameInstance();
+    const auto* CurrentWorld = Instance ? Instance->GetWorld() : nullptr;
+    if (CurrentWorld)
+    {
+        const FString Level = UGameplayStatics::GetCurrentLevelName(CurrentWorld);
+        if (UsesAuthoredCampaignSlot() ? Level == TEXT("Arena")
+            : (Level == TEXT("ValdrisPrologue") || Level.StartsWith(TEXT("AbyssFloor"))))
+            return false;
+    }
+
     // Never replace an occupied slot whose data we cannot recover.
     const FString& Slot = CampaignSlot();
+    if (Slot.IsEmpty()) return false;
     if (UGameplayStatics::DoesSaveGameExist(Slot, 0))
     {
         const auto* Existing = Cast<UEidolonCampaignSave>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
@@ -189,7 +235,11 @@ bool UEidolonCampaignSubsystem::WriteCheckpoint(UEidolonCampaignSave* Snapshot) 
         }
     }
 
-    return UGameplayStatics::SaveGameToSlot(Snapshot, Slot, 0);
+    const bool bWritten = UGameplayStatics::SaveGameToSlot(Snapshot, Slot, 0);
+#if UE_BUILD_DEVELOPMENT
+    TraceCampaignCheckpoint(bWritten ? TEXT("written") : TEXT("write_failed"), *Snapshot);
+#endif
+    return bWritten;
 }
 
 bool UEidolonCampaignSubsystem::IsValidCheckpoint(const UEidolonCampaignSave* Checkpoint) const
@@ -275,6 +325,19 @@ bool UEidolonCampaignSubsystem::IsValidCheckpoint(const UEidolonCampaignSave* Ch
     return Cursor == 0 ||
         (Cursor > 0 && Cursor < FinalFirstDescentCursor && Checkpoint->Chapter == 2) ||
         (Cursor == FinalFirstDescentCursor && Checkpoint->Chapter >= 3);
+}
+
+bool UEidolonCampaignSubsystem::UsesAuthoredCampaignSlot()
+{
+    return FParse::Param(FCommandLine::Get(), TEXT("EidolonAuthoredCampaign"));
+}
+
+EidolonCampaignEntry::Checkpoint UEidolonCampaignSubsystem::ReadRouteCheckpoint() const
+{
+    if (!State || !UsesAuthoredCampaignSlot()) return {};
+    return {State->Chapter, State->FirstDescentCursor, State->ObjectiveCount,
+        HasFlag(TEXT("chapter_3_riven_spoken")), HasFlag(TEXT("chapter_3_resolved")),
+        !State->Ending.IsNone(), {State->AuthoredAbyssCompletedFloor, State->bAuthoredAbyssRicordaHeard}};
 }
 
 int32 UEidolonCampaignSubsystem::GetFirstDescentCursor() const
@@ -631,6 +694,12 @@ bool UEidolonCampaignSubsystem::CanEnterWorldRegion(FName RegionId) const
     return EidolonWorld::CanEnter(Destination, Progress);
 }
 
+bool UEidolonCampaignSubsystem::HasVeyrEvidence() const
+{
+    return State && EidolonFirstDescent::ShowFamilyEvidence(State->Chapter, State->FirstDescentCursor,
+        State->Flags.Contains(TEXT("noah_present")), State->Memories.Contains(TEXT("family_before_noah")));
+}
+
 bool UEidolonCampaignSubsystem::CommitFirstDescentEvent(const EidolonFirstDescent::Event& Event)
 {
     if (!IsInGameThread() || !IsValidCheckpoint(State) ||
@@ -639,13 +708,16 @@ bool UEidolonCampaignSubsystem::CommitFirstDescentEvent(const EidolonFirstDescen
         return false;
     }
 
-    const auto Next = EidolonFirstDescent::Advance(State->FirstDescentCursor, Event);
-    if (!Next) return false;
-    if (Event.Payload.Event == "surface_return" &&
-        (!bFirstDescentReturnRequested || UGameplayStatics::GetCurrentLevelName(GetGameInstance()) != TEXT("ValdrisPrologue")))
-    {
+    using EidolonFirstDescent::Scene;
+    const auto* Instance = GetGameInstance();
+    const auto* World = Instance ? Instance->GetWorld() : nullptr;
+    if (!World || FPackageName::GetLongPackagePath(World->GetPackage()->GetName()) != TEXT("/Game/Eidolon/Maps"))
         return false;
-    }
+    const FString Map = UGameplayStatics::GetCurrentLevelName(World);
+    const Scene Here = Map == TEXT("ValdrisPrologue") ? Scene::Valdris :
+        (Map == TEXT("AbyssFloor001") ? Scene::FloorOne : Scene::Other);
+    const auto Next = EidolonFirstDescent::Propose(State->FirstDescentCursor, Event, Here, bFirstDescentReturnRequested);
+    if (!Next) return false;
 
     // The cursor is the durable receipt because each position has one accepted payload.
     UEidolonCampaignSave* Snapshot = DuplicateObject<UEidolonCampaignSave>(State.Get(), this);
@@ -717,9 +789,11 @@ bool UEidolonCampaignSubsystem::CommitRivenConversation()
 
 bool UEidolonCampaignSubsystem::FinishSecondDay()
 {
-    if (!IsValidCheckpoint(State) || State->Chapter != 3 || !State->Ending.IsNone() ||
-        !HasFlag(TEXT("chapter_3_riven_spoken")) ||
-        UGameplayStatics::GetCurrentLevelName(GetGameInstance()) != TEXT("ValdrisPrologue"))
+    const auto* Instance = GetGameInstance();
+    const auto* World = Instance ? Instance->GetWorld() : nullptr;
+    if (!IsInGameThread() || !IsValidCheckpoint(State) || !EidolonCampaignEntry::CanFinishSecondDay(ReadRouteCheckpoint()) ||
+        !World || FPackageName::GetLongPackagePath(World->GetPackage()->GetName()) != TEXT("/Game/Eidolon/Maps") ||
+        UGameplayStatics::GetCurrentLevelName(World) != TEXT("ValdrisPrologue"))
     {
         return false;
     }

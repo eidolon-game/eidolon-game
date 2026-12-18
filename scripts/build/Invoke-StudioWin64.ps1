@@ -1,10 +1,12 @@
 param(
     [Parameter(Mandatory = $true)][string]$EngineRoot,
-    [switch]$Campaign
+    [switch]$Campaign,
+    [switch]$CrawlerRig
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($CrawlerRig -and -not $Campaign) { throw 'CrawlerRig requires Campaign.' }
 if (-not $IsWindows) { throw 'Run this script in PowerShell 7 on Windows.' }
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
@@ -72,8 +74,14 @@ if ($campaignTests.Count -ne 1 -or @($tests | Where-Object { $_.state -ne 'Succe
     throw 'Automation must include Eidolon.Campaign.Rules and every reported test must succeed.'
 }
 
-& (Join-Path $root 'scripts/Package-Windows.ps1') -EngineRoot $engine -Campaign:$Campaign 2>&1 |
+$previousRig = $env:EIDOLON_CRAWLER_RIG
+try {
+    $env:EIDOLON_CRAWLER_RIG = if ($CrawlerRig) { '1' } else { '0' }
+    & (Join-Path $root 'scripts/Package-Windows.ps1') -EngineRoot $engine -Campaign:$Campaign 2>&1 |
     Tee-Object -FilePath (Join-Path $diagnostics 'package.log')
+} finally {
+    $env:EIDOLON_CRAWLER_RIG = $previousRig
+}
 $windows = Join-Path $distribution 'Windows'
 $executable = Get-Item -LiteralPath (Join-Path $windows 'Eidolon.exe')
 if ($executable.PSIsContainer -or $executable.Length -lt 2) { throw 'The Win64 executable is missing or empty.' }
@@ -91,11 +99,7 @@ $packageName = 'Arena'
 if ($Campaign) {
     $packageName = 'Campaign-Prototype'
     $startupMap = '/Game/Eidolon/Maps/ValdrisPrologue'
-    $authoredManifest = Get-Content -LiteralPath $authoredManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($authoredManifest.startup_map -cne $startupMap -or $authoredManifest.maps -isnot [array] -or
-        $authoredManifest.maps.Count -eq 0 -or $authoredManifest.maps[0] -cne $startupMap) {
-        throw 'Campaign cook evidence must list Valdris Prologue as the first map.'
-    }
+    $null = & (Join-Path $PSScriptRoot 'Test-CampaignCook.ps1') -ProjectRoot $root -ManifestPath $authoredManifestPath
     $launcher = 'Launch-Campaign-Prototype.bat'
     $launchCommand = "Eidolon.exe $startupMap -EidolonAuthoredCampaign"
     if ($launchCommand -cnotin @(Get-Content -LiteralPath (Join-Path $windows $launcher) -Encoding ASCII)) {
@@ -134,6 +138,11 @@ if ($Campaign) {
     $cookInput = Join-Path $delivery 'authored-maps.json'
     Copy-Item -LiteralPath $authoredManifestPath -Destination $cookInput
     $manifest['launcher'] = $launcher
+    $manifest['crawler_rig_requested'] = [bool]$CrawlerRig
+    if ($CrawlerRig) {
+        $rigFile = Join-Path $root 'ContentSource/FirstDescentRig/SK_CrawlerStrike.glb'
+        $manifest['crawler_glb_sha256'] = (Get-FileHash -LiteralPath $rigFile -Algorithm SHA256).Hash
+    }
     $manifest['cook_input_manifest'] = 'authored-maps.json'
     $manifest['cook_input_sha256'] = (Get-FileHash -LiteralPath $cookInput -Algorithm SHA256).Hash
 }

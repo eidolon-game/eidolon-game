@@ -1,14 +1,18 @@
-"""Generate the native Valdris prologue graybox, or validate its layout without Unreal."""
+"""Generate the native Valdris prologue courtyard, or validate its layout without Unreal."""
 
 import math
+from pathlib import Path
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import first_descent_art
 
 MAP_FOLDER = "/Game/Eidolon/Maps"
 MAP_PACKAGE = MAP_FOLDER + "/ValdrisPrologue"
 MODE_CLASS = "/Script/Eidolon.EidolonValdrisPrologueGameMode"
 FLOOR_SIZE = (3600, 2600)
 
-START = (-1230, -570, 110)
+START = (-1300, -280, 110)
 ANCHORS = {
     "veyr_farewell": (-1330, -420, 110),
     "veyr_reveal_door": (-1120, -350, 110),
@@ -17,9 +21,19 @@ ANCHORS = {
     "abyss_entrance": (1330, -500, 110),
 }
 VOLUMES = {
+    "bench": ((-1554, -597, 26), (160, 43, 52)),
     "house": ((-1370, -880, 150), (570, 500, 300)),
-    "guild": ((105, 770, 190), (1130, 590, 380)),
-    "abyss_facade": ((1550, -620, 170), (200, 470, 340)),
+    "guild": ((105, 753, 229), (1130, 624, 458)),
+    "abyss_facade": ((1530, -620, 253), (240, 470, 506)),
+}
+
+
+LIGHTS = {
+    "veyr_farewell": ((-1330,-420,290),3200,1800,640),
+    "veyr_reveal_door": ((-1120,-350,290),3200,1800,640),
+    "guild_registration": ((-150,306,292),3900,1950,520),
+    "guild_dormitory": ((450,344,240),2850,1130,385),
+    "abyss_entrance": ((1285,-571,273),6950,1720,480),
 }
 
 
@@ -43,6 +57,7 @@ def build(unreal):
         unreal.log("Reusing the existing Valdris prologue map.")
         return
 
+    place = first_descent_art.prepare(unreal, first_descent_art.CITY, "Family")
     mode = unreal.load_class(None, MODE_CLASS)
     if not mode:
         raise RuntimeError("Build EidolonEditor to load the Valdris prologue GameMode.")
@@ -79,29 +94,38 @@ def build(unreal):
             raise RuntimeError(f"Could not assign the cube mesh to {label}.")
         component.set_collision_profile_name("BlockAll")
         actor.set_actor_scale3d(unreal.Vector(*(axis / 100 for axis in size)))
+        if label != "house":
+            actor.set_actor_hidden_in_game(True)
 
     width, depth = FLOOR_SIZE
     box("street_ground", (0, 0, -25), (width, depth, 50))
     for edge in (-1, 1):
-        box(f"wall_east_west_{edge}", (edge * width / 2, 0, 155), (40, depth + 40, 310))
-        box(f"wall_north_south_{edge}", (0, edge * depth / 2, 155), (width, 40, 310))
+        box(f"wall_east_west_{edge}", (edge * width / 2, 0, 380), (44, depth + 44, 760))
+        box(f"wall_north_south_{edge}", (0, edge * depth / 2, 380), (width, 44, 760))
     for label, (position, size) in VOLUMES.items():
         box(label, position, size)
+
+    # Facing in centimetres. Existing target IDs, bench, house and reveal remain fixed.
+    place(spawn, "Court", "valdris_stone_court", (0,0,0))
+    place(spawn, "Hall", "valdris_hall", (105,475,0), -90)
+    place(spawn, "Descent", "valdris_descent", (1450,-620,0), 180)
+    place(spawn, "Veyr", "veyr_front", (-1370,-630,0), 90)
+    place(spawn, "Toy", "veyr_after_reveal", (-1554,-598,52.2), 90, hidden=True)
 
     for label, position in ANCHORS.items():
         actor = spawn(unreal.TargetPoint, label, position)
         actor.set_editor_property("tags", [unreal.Name(label)])
-        spawn(unreal.PointLight, f"light_{label}", (position[0], position[1], 290))
-    for label, text, position in (
-        ("sign_house", "Veyr", (-1370, -601, 235)),
-        ("sign_guild", "Gilda / Guild", (105, 451, 275)),
-        ("sign_abyss", "Abisso / Abyss", (1425, -500, 235)),
-    ):
-        sign = spawn(unreal.TextRenderActor, label, position)
-        component = sign.get_component_by_class(unreal.TextRenderComponent)
-        component.set_text(text)
-        component.set_world_size(42.0)
-    spawn(unreal.PlayerStart, "valdris_player_start", START)
+        # Keep domestic fixtures fixed for the before/after continuity benchmark.
+        origin, kelvin, strength, radius = LIGHTS[label]
+        lamp = spawn(unreal.PointLight, f"light_{label}", origin)
+        light = lamp.get_component_by_class(unreal.PointLightComponent)
+        light.set_mobility(unreal.ComponentMobility.MOVABLE)
+        light.set_editor_property("use_temperature", True)
+        light.set_editor_property("temperature", float(kelvin))
+        light.set_editor_property("intensity", float(strength))
+        light.set_editor_property("attenuation_radius", float(radius))
+    # Navigation text belongs to the localized HUD. No floating bilingual labels.
+    spawn(unreal.PlayerStart, "valdris_player_start", START, (0, 0, -100))
     light = spawn(unreal.DirectionalLight, "sun", (0, 0, 700), (0, -35, -25))
     light.get_component_by_class(unreal.DirectionalLightComponent).set_editor_property("intensity", 6.0)
 

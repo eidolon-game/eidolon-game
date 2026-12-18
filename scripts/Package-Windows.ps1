@@ -49,27 +49,8 @@ if ($Campaign) {
         throw "Campaign map generation did not write a fresh manifest: $ManifestPath"
     }
 
-    $Manifest = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $StartupMap = '/Game/Eidolon/Maps/ValdrisPrologue'
-    if ($Manifest.startup_map -isnot [string] -or $Manifest.startup_map -cne $StartupMap -or
-        $Manifest.maps -isnot [array] -or
-        $Manifest.maps.Count -eq 0 -or $Manifest.maps[0] -cne $StartupMap) {
-        throw 'The campaign manifest must list ValdrisPrologue first and identify it as the startup map.'
-    }
-
-    $MapNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    foreach ($Map in $Manifest.maps) {
-        if ($Map -isnot [string] -or
-            $Map -cnotmatch '\A/Game/Eidolon/Maps/(ValdrisPrologue|AbyssFloor(?:00[1-9]|0[1-9][0-9]|100))\z' -or
-            !$MapNames.Add($Map)) {
-            throw 'The campaign manifest contains an invalid or duplicate package name.'
-        }
-        $RelativeMapFile = 'Content/' + $Map.Substring('/Game/'.Length) + '.umap'
-        $MapPath = Join-Path $Root $RelativeMapFile
-        if (!(Test-Path -LiteralPath $MapPath -PathType Leaf) -or (Get-Item -LiteralPath $MapPath).Length -eq 0) {
-            throw "Campaign map package is missing or empty: $Map"
-        }
-    }
+    $Manifest = & (Join-Path $PSScriptRoot 'build/Test-CampaignCook.ps1') -ProjectRoot $Root -ManifestPath $ManifestPath
+    $StartupMap = $Manifest.startup_map
     $MapArgument = '-map=' + ($Manifest.maps -join '+')
 } else {
     $MapScript = Join-Path $PSScriptRoot 'create_arena_map.py'

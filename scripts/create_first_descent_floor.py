@@ -5,8 +5,13 @@ Generate in a clean source checkout. Existing map assets are reused.
 """
 
 import json
+import os
 from pathlib import Path
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import first_descent_art
+import first_descent_rig
 
 MAP_FOLDER = "/Game/Eidolon/Maps"
 MAP_PACKAGE = MAP_FOLDER + "/AbyssFloor001"
@@ -125,6 +130,7 @@ def create_graybox(unreal, map_package, mode_path):
             raise RuntimeError(f"Failed to assign cube mesh to {label}.")
         component.set_collision_profile_name("BlockAllDynamic" if movable else "BlockAll")
         actor.set_actor_scale3d(unreal.Vector(*(dimension / 100 for dimension in dimensions)))
+        return actor
 
     return editor, world, spawn, box
 
@@ -147,25 +153,48 @@ def build_shell(layout, cells, box, wall_openings=()):
                 (x + dx * size / 2, y + dy * size / 2, height / 2), dimensions)
 
 
-def build_map(unreal, layout, cells, gate):
-    graybox = create_graybox(unreal, MAP_PACKAGE, MODE_CLASS)
-    if graybox is None:
-        return
-    editor, world, spawn, box = graybox
-    build_shell(layout, cells, box)
+def build_tutorial_collision(layout, cells, gate, blocker, door):
+    build_shell(layout, cells, blocker)
+    # Piers match the authored shell and stay out of the approach and dodge lanes.
+    for y in (35, 1165):
+        for x in (1160, 1450, 1740):
+            blocker(f"pier_{x}_{y}", (x,y,150), (77,68,300))
     size = layout["cell_cm"]
     height = layout["height_cm"]
     gate_x = gate[0] * size
     _, gate_y = center(gate, size)
     jamb_width = (size - GATE_WIDTH) / 2
     for sign in (-1, 1):
-        box(f"gate_jamb_{sign}", (gate_x, gate_y + sign * (GATE_WIDTH + jamb_width) / 2, height / 2),
+        blocker(f"gate_jamb_{sign}", (gate_x, gate_y + sign * (GATE_WIDTH + jamb_width) / 2, height / 2),
             (WALL_THICKNESS, jamb_width, height))
     header_height = height - GATE_HEIGHT
-    box("gate_header", (gate_x, gate_y, GATE_HEIGHT + header_height / 2),
+    blocker("gate_header", (gate_x, gate_y, GATE_HEIGHT + header_height / 2),
         (WALL_THICKNESS, GATE_WIDTH, header_height))
-    box("abyss_001_combat_gate", (gate_x, gate_y, GATE_HEIGHT / 2),
+    door("abyss_001_combat_gate", (gate_x, gate_y, GATE_HEIGHT / 2),
         (WALL_THICKNESS, GATE_WIDTH, GATE_HEIGHT), movable=True)
+
+
+def build_map(unreal, layout, cells, gate):
+    if os.environ.get("EIDOLON_CRAWLER_RIG") == "1" and unreal.EditorAssetLibrary.does_asset_exist(MAP_PACKAGE):
+        raise RuntimeError("Rig capture requires a fresh floor. Preserve existing work in a separate clone.")
+    graybox = create_graybox(unreal, MAP_PACKAGE, MODE_CLASS)
+    if graybox is None:
+        return
+    editor, world, spawn, box = graybox
+    if os.environ.get("EIDOLON_CRAWLER_RIG") == "1":
+        first_descent_rig.import_rig(unreal)
+    place = first_descent_art.prepare(unreal, ("Catacombs","Grate","Crawler"), "Abyss")
+
+    def blocker(label, position, dimensions, movable=False):
+        box(label, position, dimensions, movable).set_actor_hidden_in_game(True)
+
+    build_tutorial_collision(layout, cells, gate, blocker, box)
+    size = layout["cell_cm"]
+    gate_x = gate[0] * size
+    _, gate_y = center(gate, size)
+    place(spawn, "Catacombs", "abyss_001_shell", (gate_x,gate_y,0), 180)
+    place(spawn, "Grate", "abyss_001_grate", (gate_x,gate_y,0), 180)
+    place(spawn, "Crawler", "abyss_001_crawler_model", (0,0,-500), hidden=True)
 
     marker_names = {
         "entry": "abyss_001_entry",
@@ -186,13 +215,22 @@ def build_map(unreal, layout, cells, gate):
     x, y = center(layout["entry"], size)
     spawn(unreal.PlayerStart, "abyss_001_player_start", (x, y, 110))
 
-    for anchor in ANCHORS:
+    # A dark approach, warm side light across the attack and a cold return
+    # through the gate. No light or material signifies a narrative unlock.
+    fixtures = {
+        "entry": (0,50,3650,1070,500), "checkpoint": (0,-20,3400,1020,525),
+        "encounter": (-95,-225,3700,1980,725), "secret": (0,-20,3250,730,425),
+        "anomaly": (-120,85,8300,1450,570), "exit": (0,0,4100,1020,455),
+    }
+    for anchor,(dx,dy,kelvin,strength,radius) in fixtures.items():
         x, y = center(layout[anchor], size)
-        actor = spawn(unreal.PointLight, f"light_{anchor}", (x, y, height - 40))
+        actor = spawn(unreal.PointLight, f"light_{anchor}", (x+dx, y+dy, height - 40))
         light = actor.get_component_by_class(unreal.PointLightComponent)
         light.set_mobility(unreal.ComponentMobility.MOVABLE)
-        light.set_editor_property("intensity", 1600.0)
-        light.set_editor_property("attenuation_radius", 700.0)
+        light.set_editor_property("use_temperature", True)
+        light.set_editor_property("temperature", float(kelvin))
+        light.set_editor_property("intensity", float(strength))
+        light.set_editor_property("attenuation_radius", float(radius))
 
     if not editor.save_map(world, MAP_PACKAGE):
         raise RuntimeError("Failed to save the Abyss floor map.")
@@ -200,6 +238,7 @@ def build_map(unreal, layout, cells, gate):
 
 
 if __name__ == "__main__":
+    first_descent_rig.verify_rig()
     layout, cells, gate = read_layout()
     if "--validate" in sys.argv[1:]:
         print(f"Validated abyss_001 layout: {len(cells)} cells, one combat gate at {gate}.")

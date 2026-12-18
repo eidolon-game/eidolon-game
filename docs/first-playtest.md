@@ -256,3 +256,33 @@ Generate `/Game/Eidolon/Maps/AbyssFloor021` with the campaign generator. Enter f
 - Try the latch from outside the gate and from behind cover. Reach the inner latch while the Borer is alive, and repeat after defeating it or blocking its spawn. Fail the latch write and retry. The gate opens on a successful write and stays open after reload. The stair targets `AbyssFloor022` when available.
 - Verify with keyboard and mouse and controller in UE 5.6. The floor generator imports the four Perforatore meshes from `ContentSource/MineBorer`, verifies the axis and scale conversion and creates `DA_MineBorerPresentation`. Check that the authored body and head load in a cooked build, that the head pitches down on windup and that both rear plates open around their original hinges. Verify material response, seams and the collision envelope in motion. Skeletal locomotion requires integration.
 - Listen for the three spatial cues at head drop, charge start and impact. Force a short charge against scenery and check that the scrape fades into the impact cue. Compare sound from the gallery and from behind the quarry approach cover. Repeat the encounter muted and check the head and floor telegraphs.
+
+## First Descent presentation regression
+
+With a fresh clone and fresh test profile, use the [campaign package](windows-campaign-package.md).
+Run the launcher, then repeat with the same map and flag plus `-culture=it` and `-culture=en`.
+Record the source SHA, engine build, settings, save slot, language, device, video and log for every run.
+
+1. Check the family bench is empty and the pawn starts in reach facing the house. E / X advances Darius, Elara, Lyra and acknowledges the farewell. Ensure the receipt persists before registration. No child audio or toys yet.
+2. Visit the Guild and enter the Abyss. The ambience must loop once per level instance. Check the two sequential crawlers, visible warning and evasion with audio muted. Check both ends of all six pier collision volumes. Block spawn two and retry. Defeat resets the unfinished encounter. Verify native damage, stamina and recovery.
+3. Before completion the bars and collision must agree. Force a failed write on the second kill, retry the commit and reload. Test a capsule through the open gate and keep the camera clear of the arch. Acknowledge the indistinct voice twice at the anomaly, then use the exit.
+4. Force a failed return checkpoint and retry at the entrance. Visit the dormitory and the front door. A failed reveal write must leave the bench empty. A successful one changes the household and plays the original family theme once. Inspect the horse repeatedly without changing memory or granting rewards. Reload and relaunch. Check the toy remains but the reveal cue does not repeat. Continue to Riven. Retest the separate Arena slot.
+
+Check the cook log and package for all five static meshes, their non-default materials and both sound waves. The rigid crawler tilts during windup. A visible sphere, a blank doorway, missing toy after a valid reveal or missing sound fails this presentation check. These assets do not replace character rigs, a full town, interior sets, the anomaly effect or final animation.
+
+### Presentation and navigation
+
+In Valdris and AbyssFloor001, check the current prompt, distance in horizontal metres
+and camera-relative direction at 720p, 1080p and 2160p. Turn in place, approach
+from either side and test the optional bench without losing the entrance objective.
+The bearing is a straight line. Walls still block interaction. Verify Italian and
+English captions, numerical health/stamina and the readable strike cue on mute.
+Check 16:9 and 21:9 with keyboard/mouse and a controller. Return to Arena and
+floor 2 and verify the previous interface remains. Record overlap, contrast,
+incorrect input glyphs and stale dialogue as defects.
+
+The offline clearance tests in `tests/test_first_descent_walk.py` use the
+generator's collision boxes, 10 cm steps, a 42 cm horizontal radius and a
+192 cm tall envelope. They check surface destinations and the bench, the
+six piers, the gate in both states and a lowered lintel as a negative control.
+The checks ignore dynamic enemies, camera, physics steps and Unreal traces.

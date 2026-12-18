@@ -1,8 +1,18 @@
 #include "EidolonAbyssFloorGameMode.h"
 
 #include "EidolonCampaignSubsystem.h"
+#include "World/EidolonCampaignProbe.h"
 #include "EidolonCharacter.h"
+#include "Combat/EidolonCrawlerReview.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/AnimSequence.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Engine/GameInstance.h"
+#include "Components/StaticMeshComponent.h"
+#include "Quest/EidolonDescentScene.h"
+#include "Sound/SoundWave.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/TargetPoint.h"
 #include "Engine/World.h"
@@ -64,13 +74,21 @@ void AEidolonAbyssFloorGameMode::StartPlay()
 
     auto* Campaign = GetCampaign();
     if (!Campaign) return;
+    if (auto* Sound = LoadObject<USoundWave>(nullptr,
+        TEXT("/Game/Eidolon/FirstDescent/Audio/sfx_amb_abyss_floor_01.sfx_amb_abyss_floor_01")))
+        UGameplayStatics::SpawnSound2D(this, Sound, 0.4f);
     if (Campaign->CurrentChapter().Id == 3)
     {
-        UpdateGate(AnomalyStep);
+        UpdateGate(Campaign->GetFirstDescentCursor());
         return;
     }
     if (Campaign->CurrentChapter().Id != 2) return;
     const int32 Cursor = Campaign->GetFirstDescentCursor();
+#if UE_BUILD_DEVELOPMENT
+    if (Cursor == ArrivalStep && !EidolonCampaignProbe::Get().Slot.IsEmpty())
+        UE_LOG(LogTemp, Display, TEXT("EIDOLON_QA event=map name=AbyssFloor001 chapter=%d cursor=%d objective=abyss_floor_1"),
+            Campaign->CurrentChapter().Id, Cursor);
+#endif
     UpdateGate(Cursor);
     auto* Player = Cast<AEidolonCharacter>(UGameplayStatics::GetPlayerCharacter(this, 0));
     if (Cursor == ArrivalStep && IsActivePlayer(Player))
@@ -102,6 +120,8 @@ bool AEidolonAbyssFloorGameMode::BindFloor()
     Riven = FindFloorActor<ATargetPoint>(*World, TEXT("abyss_001_riven"));
     CrawlerSpawns[0] = FindFloorActor<ATargetPoint>(*World, TEXT("abyss_001_crawler_01"));
     CrawlerSpawns[1] = FindFloorActor<ATargetPoint>(*World, TEXT("abyss_001_crawler_02"));
+    Grate = FindFloorActor<AStaticMeshActor>(*World, TEXT("abyss_001_grate"));
+    CrawlerTemplate = FindFloorActor<AStaticMeshActor>(*World, TEXT("abyss_001_crawler_model"));
     Gate = FindFloorActor<AStaticMeshActor>(*World, TEXT("abyss_001_combat_gate"));
 
     return Entry.IsValid() && Checkpoint.IsValid() && Anomaly.IsValid() && SurfaceExit.IsValid()
@@ -161,6 +181,8 @@ void AEidolonAbyssFloorGameMode::SpawnNextCrawler()
     if (IsValid(ActiveCrawler.Get()))
     {
         ActiveCrawler->Configure(TEXT("first_descent_crawler"), 1);
+        ActiveCrawler->OnEncounterDefeated.AddUObject(this, &AEidolonAbyssFloorGameMode::ConfirmCrawlerDefeat);
+        if (const auto* Model = CrawlerTemplate.Get()) ActiveCrawler->ConfigureModel(*Model);
         FloorNotice.Reset();
         return;
     }
@@ -168,7 +190,7 @@ void AEidolonAbyssFloorGameMode::SpawnNextCrawler()
                             TEXT("Il mostro non è comparso. Libera il punto di comparsa e interagisci."));
 }
 
-void AEidolonAbyssFloorGameMode::ConfirmCrawlerDefeat(AEidolonFirstDescentCrawler& Crawler)
+void AEidolonAbyssFloorGameMode::ConfirmCrawlerDefeat(AEidolonArenaEnemy& Crawler)
 {
     auto* Campaign = GetCampaign();
     if (ActiveCrawler.Get() != &Crawler || !Campaign || Campaign->GetFirstDescentCursor() != EncounterStep) return;
@@ -188,9 +210,11 @@ void AEidolonAbyssFloorGameMode::UpdateGate(int32 Cursor)
 {
     if (auto* Door = Gate.Get())
     {
-        const bool bOpen = Cursor >= AnomalyStep;
+        const auto* Campaign = GetCampaign();
+        const bool bOpen = Campaign && EidolonFirstDescent::OpenTutorialGate(Campaign->CurrentChapter().Id, Cursor);
         Door->SetActorEnableCollision(!bOpen);
-        Door->SetActorHiddenInGame(bOpen);
+        Door->SetActorHiddenInGame(bOpen || Grate.IsValid());
+        if (auto* Bars = Grate.Get()) Bars->SetActorHiddenInGame(bOpen);
     }
 }
 
@@ -314,7 +338,9 @@ FString AEidolonAbyssFloorGameMode::GetPrompt() const
         case ArrivalStep:
             return FloorText(TEXT("E / X or Square at the entrance."), TEXT("E / X o Quadrato all'ingresso."));
         case EncounterStep:
-            return FloorText(TEXT("Defeat the crawlers."), TEXT("Sconfiggi i mostri."));
+            if (IsValid(ActiveCrawler.Get()) && ActiveCrawler->IsPreparingAttack())
+                return FloorText(TEXT("Incoming strike! Dodge or block."), TEXT("Colpo in arrivo! Schiva o para."));
+            return FloorText(TEXT("Defeat the crawlers."), TEXT("Sconfiggi gli Striscianti."));
         case AnomalyStep:
             return bAnomalyObserved
                 ? FloorText(TEXT("E / X or Square to continue."), TEXT("E / X o Quadrato per proseguire."))
@@ -344,6 +370,107 @@ FString AEidolonAbyssFloorGameMode::GetDialogue() const
         : TEXT("");
 }
 
+AEidolonFirstDescentCrawler::AEidolonFirstDescentCrawler()
+{
+    Visual = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CrawlerVisual"));
+    Visual->SetupAttachment(GetRootComponent());
+    Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Visual->SetGenerateOverlapEvents(false);
+    StrikeRig = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("CrawlerStrikeRig"));
+    StrikeRig->SetupAttachment(GetRootComponent());
+    StrikeRig->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    StrikeRig->SetGenerateOverlapEvents(false);
+    StrikeRig->SetVisibility(false);
+}
+
+bool AEidolonFirstDescentCrawler::HasStrikeRig() const
+{
+    return StrikeRig->GetSkeletalMeshAsset() != nullptr;
+}
+
+float AEidolonFirstDescentCrawler::StrikeTime() const
+{
+    return EidolonCrawlerReview::ClipTime(IsInWindup(), AttackPreparation(), RecoveryRemaining());
+}
+
+FVector AEidolonFirstDescentCrawler::ThroatReference() const
+{
+    // Approximate the centre of the lower throat in the authored tutorial mesh.
+    // This landmark is for framing only. Damage uses the original collision root.
+    if (HasStrikeRig())
+    {
+        const FVector Right = StrikeRig->GetSocketLocation(TEXT("jaw_1"));
+        const FVector Left = StrikeRig->GetSocketLocation(TEXT("jaw_-1"));
+        return (Right + Left) * .5 - FVector(0,0,4.4);
+    }
+    return GetActorLocation() + FVector(0,0,-30) + ThroatDirection * 35.f;
+}
+
+void AEidolonFirstDescentCrawler::ConfigureModel(const AStaticMeshActor& Model)
+{
+    const auto* Component = Model.GetStaticMeshComponent();
+    if (!Component || !Component->GetStaticMesh()) return;
+    if (!Visual->SetStaticMesh(Component->GetStaticMesh())) return;
+    Alignment = Model.GetActorQuat();
+    Visual->SetRelativeTransform(FTransform(Alignment, FVector(0,0,-55), Model.GetActorScale3D()));
+    // Keep the native sphere as the swept collision root only.
+    GetRootComponent()->SetVisibility(false, false);
+    int32 RequestedReach = 0;
+#if !UE_BUILD_SHIPPING
+    FParse::Value(FCommandLine::Get(), TEXT("EidolonCompareReach="), RequestedReach);
+#endif
+    SetEncounterReach(EidolonCrawlerReview::ReachForTrial(RequestedReach));
+    const TCHAR* RigPath = TEXT("/Game/Eidolon/FirstDescent/Rig/SK_CrawlerStrike");
+    if (!FPackageName::DoesPackageExist(RigPath)) return;
+    auto* Mesh = LoadObject<USkeletalMesh>(nullptr, TEXT("/Game/Eidolon/FirstDescent/Rig/SK_CrawlerStrike.SK_CrawlerStrike"));
+    auto* Clip = LoadObject<UAnimSequence>(nullptr, TEXT("/Game/Eidolon/FirstDescent/Rig/A_CrawlerStrike.A_CrawlerStrike"));
+    if (!Mesh || !Clip || !Mesh->GetSkeleton() || Mesh->GetSkeleton() != Clip->GetSkeleton()
+        || !FMath::IsNearlyEqual(Clip->GetPlayLength(), EidolonCrawlerReview::Duration, .01f))
+    {
+        UE_LOG(LogTemp, Error, TEXT("EIDOLON unexpected Crawler rig or clip, discard rig test"));
+        return;
+    }
+    StrikeRig->SetSkeletalMeshAsset(Mesh);
+    StrikeRig->SetRelativeTransform(Visual->GetRelativeTransform());
+    const FVector Size = Mesh->GetBounds().BoxExtent * 2.0 * StrikeRig->GetRelativeScale3D().GetAbs();
+    if (StrikeRig->GetBoneIndex(TEXT("head")) == INDEX_NONE
+        || StrikeRig->GetBoneIndex(TEXT("jaw_1")) == INDEX_NONE
+        || StrikeRig->GetBoneIndex(TEXT("jaw_-1")) == INDEX_NONE || Size.Z < 60.0 || Size.Z > 78.0
+        || Size.GetMax() < 105.0 || Size.GetMax() > 135.0)
+    {
+        StrikeRig->SetSkeletalMeshAsset(nullptr);
+        UE_LOG(LogTemp, Error, TEXT("EIDOLON wrong Crawler bounds or missing head, discard rig test"));
+        return;
+    }
+    StrikeRig->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    StrikeRig->PlayAnimation(Clip, false);
+    StrikeRig->SetPlayRate(0.f);
+    StrikeRig->SetPosition(0.f, false);
+    StrikeRig->SetVisibility(true);
+    Visual->SetVisibility(false);
+    UE_LOG(LogTemp, Display, TEXT("EIDOLON Crawler rig bound reach=%.0f size=%s"), TrialReach(), *Size.ToString());
+}
+
+void AEidolonFirstDescentCrawler::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (!Visual->GetStaticMesh()) return;
+    const auto* Player = UGameplayStatics::GetPlayerPawn(this, 0);
+    if (!Player) return;
+    const FVector Offset = Player->GetActorLocation() - GetActorLocation();
+    ThroatDirection = Offset.GetSafeNormal2D();
+    if (HasStrikeRig())
+    {
+        StrikeRig->SetRelativeRotation(FRotator(0,Offset.Rotation().Yaw,0).Quaternion() * Alignment);
+        StrikeRig->SetPosition(StrikeTime(), false);
+        return;
+    }
+    const float Preparation = AttackPreparation();
+    const FRotator Facing(12.f * Preparation, Offset.Rotation().Yaw, 0.f);
+    Visual->SetRelativeRotation(Facing.Quaternion() * Alignment);
+    Visual->SetRelativeLocation(FVector(0,0,-55 + 12.f * Preparation));
+}
+
 float AEidolonFirstDescentCrawler::TakeDamage(float Amount, const FDamageEvent& Event,
                                              AController* Instigator, AActor* Causer)
 {
@@ -355,7 +482,23 @@ float AEidolonFirstDescentCrawler::TakeDamage(float Amount, const FDamageEvent& 
         return 0.0f;
     }
 
-    const float Applied = Super::TakeDamage(Amount, Event, Instigator, Causer);
-    if (Applied > 0.0f && GetHealth() <= 0.0f) Mode->ConfirmCrawlerDefeat(*this);
-    return Applied;
+    // The delegate fires once, while the defeated actor still exists.
+    return Super::TakeDamage(Amount, Event, Instigator, Causer);
+}
+
+const AActor* AEidolonAbyssFloorGameMode::FirstDescentDestination() const
+{
+    const auto* Campaign = GetCampaign();
+    if (!Campaign || !bFloorBound) return nullptr;
+    if (Campaign->CurrentChapter().Id == 3)
+        return Campaign->HasFlag(TEXT("chapter_3_riven_spoken")) ? SurfaceExit.Get() : Riven.Get();
+    if (Campaign->CurrentChapter().Id != 2) return nullptr;
+    switch (Campaign->GetFirstDescentCursor())
+    {
+        case ArrivalStep: return Entry.Get();
+        case EncounterStep: return ActiveCrawler.Get();
+        case AnomalyStep: return Anomaly.Get();
+        case SurfaceStep: return SurfaceExit.Get();
+        default: return nullptr;
+    }
 }

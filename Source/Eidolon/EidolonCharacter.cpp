@@ -1,4 +1,16 @@
 #include "EidolonCharacter.h"
+#include "EidolonAbyssFloorGameMode.h"
+#include "Combat/EidolonCrawlerReview.h"
+#include "UI/EidolonDescentLayout.h"
+#include "UI/EidolonVeyrReferences.h"
+#include "World/EidolonValdrisPrologueGameMode.h"
+#include "World/EidolonCampaignProbe.h"
+#include "EidolonCampaignSubsystem.h"
+#include "Engine/GameInstance.h"
+#include "Camera/CameraTypes.h"
+#include "Misc/CommandLine.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/Parse.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/LocalPlayer.h"
@@ -63,6 +75,12 @@ void AEidolonCharacter::BuildInputMapping()
         return Action;
     };
     const auto Axis = EInputActionValueType::Axis1D;
+    PauseAction = MakeAction(EInputActionValueType::Boolean);
+    CaptionAction = MakeAction(EInputActionValueType::Boolean);
+    ViewAction = MakeAction(EInputActionValueType::Boolean);
+    PauseAction->bTriggerWhenPaused = true;
+    CaptionAction->bTriggerWhenPaused = true;
+    ViewAction->bTriggerWhenPaused = true;
     ForwardAction = MakeAction(Axis);
     RightAction = MakeAction(Axis);
     MouseYawAction = MakeAction(Axis);
@@ -94,6 +112,12 @@ void AEidolonCharacter::BuildInputMapping()
         }
         if (bNegate) Binding.Modifiers.Add(NewObject<UInputModifierNegate>(Mapping));
     };
+    Map(PauseAction, EKeys::P);
+    Map(PauseAction, EKeys::Gamepad_Special_Right);
+    Map(CaptionAction, EKeys::Tab);
+    Map(CaptionAction, EKeys::Gamepad_Special_Left);
+    Map(ViewAction, EKeys::H);
+    Map(ViewAction, EKeys::Gamepad_LeftTrigger);
     Map(ForwardAction, EKeys::W);
     Map(ForwardAction, EKeys::S, true);
     Map(RightAction, EKeys::D);
@@ -135,6 +159,23 @@ void AEidolonCharacter::BuildInputMapping()
 void AEidolonCharacter::PawnClientRestart()
 {
     Super::PawnClientRestart();
+    if (GConfig)
+    {
+        GConfig->GetInt(TEXT("Eidolon.Presentation"), TEXT("Captions"), CaptionPercent, GGameUserSettingsIni);
+        GConfig->GetBool(TEXT("Eidolon.Presentation"), TEXT("ClearView"), bClearView, GGameUserSettingsIni);
+        CaptionPercent = EidolonLayout::CaptionPercent(CaptionPercent);
+    }
+#if !UE_BUILD_SHIPPING
+    bReviewHouse = GetWorld()->GetAuthGameMode<AEidolonValdrisPrologueGameMode>()
+        && FParse::Param(FCommandLine::Get(), TEXT("EidolonVeyrReview"));
+    if (GetWorld()->GetAuthGameMode<AEidolonAbyssFloorGameMode>())
+    {
+        int32 Shoulder = -1;
+        FParse::Value(FCommandLine::Get(), TEXT("EidolonShoulder="), Shoulder);
+        CameraBoom->SocketOffset.Y = EidolonCrawlerReview::ShoulderForTrial(Shoulder);
+        bMeasureView = FParse::Param(FCommandLine::Get(), TEXT("EidolonMeasure"));
+    }
+#endif
     StopSprint();
     BuildInputMapping();
     if (auto* PC = Cast<APlayerController>(GetController()))
@@ -160,6 +201,8 @@ void AEidolonCharacter::RemoveInputMapping()
 
 void AEidolonCharacter::UnPossessed()
 {
+    if (bReadingMenu) UGameplayStatics::SetGamePaused(this, false);
+    bReadingMenu = false;
     RemoveInputMapping();
     StopSprint();
     Super::UnPossessed();
@@ -171,6 +214,9 @@ void AEidolonCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCo
     BuildInputMapping();
     auto* Input = Cast<UEnhancedInputComponent>(PlayerInputComponent);
     if (!ensure(Input)) return;
+    Input->BindAction(PauseAction, ETriggerEvent::Started, this, &AEidolonCharacter::ToggleReadingMenu);
+    Input->BindAction(CaptionAction, ETriggerEvent::Started, this, &AEidolonCharacter::ChangeCaptions);
+    Input->BindAction(ViewAction, ETriggerEvent::Started, this, &AEidolonCharacter::ChangeClearView);
     Input->BindAction(LightAction, ETriggerEvent::Started, this, &AEidolonCharacter::LightAttack);
     Input->BindAction(HeavyAction, ETriggerEvent::Started, this, &AEidolonCharacter::HeavyAttack);
     Input->BindAction(DodgeAction, ETriggerEvent::Started, this, &AEidolonCharacter::Dodge);
@@ -222,6 +268,36 @@ void AEidolonCharacter::StopSprint() { GetCharacterMovement()->MaxWalkSpeed = Wa
 void AEidolonCharacter::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+#if UE_BUILD_DEVELOPMENT
+    if (!ProbeMotion.Recorded && !EidolonCampaignProbe::Get().Slot.IsEmpty() && IsLocallyControlled()
+        && GetWorld()->GetAuthGameMode<AEidolonValdrisPrologueGameMode>())
+    {
+        const auto* Movement = GetCharacterMovement();
+        const FVector Here = GetActorLocation();
+        const bool bWalking = !IsDefeated() && Movement->IsMovingOnGround()
+            && FVector::DotProduct(GetLastMovementInputVector(), GetVelocity()) > 0.0;
+        const int32 Distance = ProbeMotion.Observe(bWalking, Here.X, Here.Y, DeltaSeconds, Movement->MaxWalkSpeed);
+        if (Distance > 0)
+            UE_LOG(LogTemp, Display, TEXT("EIDOLON_QA event=move map=ValdrisPrologue cm=%d"), Distance);
+    }
+#endif
+    UpdateCrawlerView();
+#if !UE_BUILD_SHIPPING
+    if (bReviewHouse)
+    {
+        auto* PC = Cast<APlayerController>(GetController());
+        auto* Instance = GetGameInstance();
+        auto* State = Instance ? Instance->GetSubsystem<UEidolonCampaignSubsystem>() : nullptr;
+        const int32 ChapterId = State ? State->CurrentChapter().Id : 0;
+        if (!State || !EidolonVeyrReferences::CanCapture(ChapterId, State->HasVeyrEvidence()))
+            ReferenceShot = 0;
+        else if (PC && PC->WasInputKeyJustPressed(EKeys::F7))
+        {
+            ReferenceShot = (ReferenceShot + 1) % (EidolonVeyrReferences::Count+1);
+            UE_LOG(LogTemp, Display, TEXT("EIDOLON_VEYR chapter=%d shot=%d"), ChapterId, ReferenceShot);
+        }
+    }
+#endif
     AttackCooldown = FMath::Max(0.f, AttackCooldown - DeltaSeconds);
     InvulnerableTime = FMath::Max(0.f, InvulnerableTime - DeltaSeconds);
     if (!IsDefeated() && !bBlocking) Stamina = FMath::Min(100.f, Stamina + 18.f * DeltaSeconds);
@@ -281,3 +357,92 @@ void AEidolonCharacter::ChooseThree() { if (!IsDefeated()) if (auto* GM = GetWor
 void AEidolonCharacter::ChooseFour() { if (!IsDefeated()) if (auto* GM = GetWorld()->GetAuthGameMode<AEidolonGameMode>()) GM->SelectEnding(4); }
 
 void AEidolonCharacter::RecoverMemory() { if (!IsDefeated()) if (auto* GM = GetWorld()->GetAuthGameMode<AEidolonGameMode>()) GM->RecoverMemory(this); }
+
+void AEidolonCharacter::ToggleReadingMenu()
+{
+    const auto* Mode = GetWorld()->GetAuthGameMode<AEidolonGameMode>();
+    if (!Mode || !Mode->UsesFirstDescentHUD() || (!bReadingMenu && UGameplayStatics::IsGamePaused(this))) return;
+    UGameplayStatics::SetGamePaused(this, !bReadingMenu);
+    bReadingMenu = UGameplayStatics::IsGamePaused(this);
+    if (bReadingMenu)
+    {
+        StopSprint();
+        EndBlock();
+        StopJumping();
+    }
+}
+
+void AEidolonCharacter::ChangeCaptions()
+{
+    if (!bReadingMenu) return;
+    CaptionPercent = EidolonLayout::NextCaption(CaptionPercent);
+    if (GConfig)
+    {
+        GConfig->SetInt(TEXT("Eidolon.Presentation"), TEXT("Captions"), CaptionPercent, GGameUserSettingsIni);
+        GConfig->Flush(false, GGameUserSettingsIni);
+    }
+}
+
+void AEidolonCharacter::ChangeClearView()
+{
+    if (!bReadingMenu) return;
+    bClearView = !bClearView;
+    if (GConfig)
+    {
+        GConfig->SetBool(TEXT("Eidolon.Presentation"), TEXT("ClearView"), bClearView, GGameUserSettingsIni);
+        GConfig->Flush(false, GGameUserSettingsIni);
+    }
+}
+
+void AEidolonCharacter::UpdateCrawlerView()
+{
+    const auto* Floor = GetWorld()->GetAuthGameMode<AEidolonAbyssFloorGameMode>();
+    if (!Floor) return;
+    const auto* Crawler = Cast<AEidolonFirstDescentCrawler>(Floor->FirstDescentDestination());
+    auto* PC = Cast<APlayerController>(GetController());
+    if (!IsValid(Crawler) || !PC || IsDefeated() || (!bClearView && !bMeasureView))
+    {
+        if (!PrototypeBody->IsVisible()) PrototypeBody->SetVisibility(true);
+        return;
+    }
+    FVector Eye;
+    FRotator Look;
+    PC->GetPlayerViewPoint(Eye, Look);
+    const FVector Throat = Crawler->ThroatReference();
+    const auto Box = PrototypeBody->Bounds.GetBox().ExpandBy(PrototypeBody->IsVisible() ? 0.0 : 4.0);
+    const bool bCrosses = Box.IsInside(Eye) || FMath::LineBoxIntersection(Box, Eye, Throat, Throat-Eye);
+    const bool bHide = bClearView && bCrosses && FVector::DotProduct(Look.Vector(), Throat-Eye)>0;
+    if (PrototypeBody->IsVisible() == bHide) PrototypeBody->SetVisibility(!bHide);
+#if !UE_BUILD_SHIPPING
+    if (bMeasureView)
+    {
+        FCollisionQueryParams Params;
+        Params.AddIgnoredActor(this);
+        Params.AddIgnoredActor(Crawler);
+        const bool bWall = GetWorld()->LineTraceTestByChannel(Eye, Throat, ECC_Visibility, Params);
+        FVector2D Screen(-1,-1);
+        int32 Width=0, Height=0;
+        PC->GetViewportSize(Width,Height);
+        const bool bInFrame = PC->ProjectWorldLocationToScreen(Throat,Screen)
+            && Screen.X>=0 && Screen.X<Width && Screen.Y>=0 && Screen.Y<Height;
+        UE_LOG(LogTemp, Display, TEXT("EIDOLON_VIEW t=%.4f rig=%d reach=%.0f shoulder=%.0f distance=%.2f clip=%.4f body=%d aid=%d hidden=%d wall=%d frame=%d u=%.1f v=%.1f w=%d h=%d eye=%s rot=%s"),
+            GetWorld()->GetTimeSeconds(), int32(Crawler->HasStrikeRig()), Crawler->TrialReach(), CameraBoom->SocketOffset.Y,
+            (Crawler->GetActorLocation()-GetActorLocation()).Size2D(), Crawler->StrikeTime(),
+            int32(bCrosses),int32(bClearView),int32(bHide),int32(bWall),int32(bInFrame),Screen.X,Screen.Y,Width,Height,*Eye.ToString(),*Look.ToString());
+    }
+#endif
+}
+
+void AEidolonCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult)
+{
+    Super::CalcCamera(DeltaTime, OutResult);
+#if !UE_BUILD_SHIPPING
+    if (ReferenceShot > 0 && ReferenceShot <= EidolonVeyrReferences::Count)
+    {
+        const auto& S = EidolonVeyrReferences::Shots[ReferenceShot-1];
+        OutResult.Location = FVector(S.X,S.Y,S.Z);
+        OutResult.Rotation = (FVector(S.AimX,S.AimY,S.AimZ)-OutResult.Location).Rotation();
+        OutResult.FOV = static_cast<float>(S.HorizontalFov);
+    }
+#endif
+}

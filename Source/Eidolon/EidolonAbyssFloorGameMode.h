@@ -8,6 +8,7 @@
 
 class AStaticMeshActor;
 class ATargetPoint;
+class UStaticMeshComponent;
 class AEidolonCharacter;
 class UEidolonCampaignSubsystem;
 class AEidolonFirstDescentCrawler;
@@ -24,6 +25,8 @@ public:
     virtual FString GetPrompt() const override;
     virtual FString GetNarrative() const override;
     virtual FString GetDialogue() const override;
+    const AActor* FirstDescentDestination() const override;
+    bool UsesFirstDescentHUD() const override { return true; }
     bool ShowsArenaObjectiveCounter() const override { return false; }
     virtual void SelectEnding(int32) override {}
     virtual void RecoverMemory(AEidolonCharacter*) override {}
@@ -39,7 +42,7 @@ private:
     void ArriveAtFloor(UEidolonCampaignSubsystem& Campaign, const AEidolonCharacter& Player);
     void InteractOnSecondDay(UEidolonCampaignSubsystem& Campaign, const AEidolonCharacter& Player);
     void SpawnNextCrawler();
-    void ConfirmCrawlerDefeat(AEidolonFirstDescentCrawler& Crawler);
+    void ConfirmCrawlerDefeat(AEidolonArenaEnemy& Crawler);
     void UpdateGate(int32 Cursor);
 
     FEidolonFirstDescentInteraction Interactions;
@@ -50,6 +53,8 @@ private:
     TWeakObjectPtr<ATargetPoint> Riven;
     TWeakObjectPtr<ATargetPoint> CrawlerSpawns[CrawlerCount];
     TWeakObjectPtr<AStaticMeshActor> Gate;
+    TWeakObjectPtr<AStaticMeshActor> Grate;
+    TWeakObjectPtr<AStaticMeshActor> CrawlerTemplate;
     UPROPERTY() TObjectPtr<AEidolonFirstDescentCrawler> ActiveCrawler;
     int32 DefeatedCrawlers = 0;
     bool bFloorBound = false;
@@ -65,6 +70,20 @@ class EIDOLON_API AEidolonFirstDescentCrawler : public AEidolonArenaEnemy
     GENERATED_BODY()
 
 public:
+    AEidolonFirstDescentCrawler();
+    void ConfigureModel(const AStaticMeshActor& Model);
+    void Tick(float DeltaSeconds) override;
+    bool IsPreparingAttack() const { return IsInWindup(); }
+    bool HasStrikeRig() const;
+    FVector ThroatReference() const;
+    float TrialReach() const { return GetEncounterReach(); }
+    float StrikeTime() const;
     virtual float TakeDamage(float Amount, const FDamageEvent& Event,
                              AController* Instigator, AActor* Causer) override;
+
+private:
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> Visual;
+    UPROPERTY() TObjectPtr<class USkeletalMeshComponent> StrikeRig;
+    FVector ThroatDirection = FVector::ForwardVector;
+    FQuat Alignment = FQuat::Identity;
 };

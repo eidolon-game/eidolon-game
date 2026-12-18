@@ -18,6 +18,8 @@ public:
     void ReloadCheckpoint() override;
     FString GetPrompt() const override;
     FString GetDialogue() const override;
+    const AActor* FirstDescentDestination() const override;
+    bool UsesFirstDescentHUD() const override { return true; }
     bool ShowsArenaObjectiveCounter() const override { return false; }
     void SelectEnding(int32) override {}
     void RecoverMemory(AEidolonCharacter*) override {}
@@ -25,6 +27,9 @@ public:
 private:
     UEidolonCampaignSubsystem* GetCampaign() const;
 
+    void RefreshHousehold();
+    TWeakObjectPtr<AActor> Toy;
+    int32 EvidenceLine = 0;
     FEidolonFirstDescentInteraction FarewellInteraction;
     FEidolonFirstDescentInteraction QuestInteraction;
     TWeakObjectPtr<AActor> Farewell;

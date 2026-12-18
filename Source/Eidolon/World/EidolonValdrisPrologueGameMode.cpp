@@ -2,9 +2,12 @@
 
 #include "../EidolonCampaignSubsystem.h"
 #include "../EidolonCharacter.h"
-#include "../Dungeons/EidolonAbyssProgression.h"
+#include "EidolonCampaignEntry.h"
+#include "EidolonCampaignProbe.h"
 #include "Engine/GameInstance.h"
 #include "Engine/TargetPoint.h"
+#include "Engine/StaticMeshActor.h"
+#include "Sound/SoundWave.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Internationalization/Culture.h"
@@ -25,6 +28,20 @@ namespace
 
     const FString AbyssMap = TEXT("/Game/Eidolon/Maps/AbyssFloor001");
     const FName PrologueMap = TEXT("/Game/Eidolon/Maps/ValdrisPrologue");
+
+#if UE_BUILD_DEVELOPMENT
+    // Same predicate after the successful write and on a fresh process, before any input.
+    bool IsNoahCheckpoint(const UEidolonCampaignSubsystem& Campaign)
+    {
+        const auto Saved = Campaign.ReadRouteCheckpoint();
+        return Saved.Chapter == 3 && Saved.Cursor == EidolonCampaignEntry::FinalCursor &&
+            Saved.ObjectiveCount == 0 && !Saved.RivenSpoken && !Saved.SecondDayResolved &&
+            !Saved.HasEnding && Saved.Abyss.CompletedFloor == 0 && !Saved.Abyss.RicordaHeard &&
+            Campaign.GetFloor(false) == 0 && Campaign.GetFloor(true) == 0 &&
+            Campaign.HasFlag(TEXT("chapter_1_resolved")) && Campaign.HasFlag(TEXT("chapter_2_resolved")) &&
+            !Campaign.HasFlag(TEXT("noah_disappeared")) && Campaign.HasVeyrEvidence();
+    }
+#endif
 
     const TCHAR* Display(const TCHAR* English, const TCHAR* Italian)
     {
@@ -59,6 +76,12 @@ UEidolonCampaignSubsystem* AEidolonValdrisPrologueGameMode::GetCampaign() const
 void AEidolonValdrisPrologueGameMode::StartPlay()
 {
     AGameModeBase::StartPlay();
+    if (!UEidolonCampaignSubsystem::UsesAuthoredCampaignSlot())
+    {
+        PromptOverride = Display(TEXT("Start the campaign with Launch-Campaign-Prototype.bat."),
+                                 TEXT("Avvia la campagna con Launch-Campaign-Prototype.bat."));
+        return;
+    }
     UWorld* World = GetWorld();
     if (!World || UGameplayStatics::GetCurrentLevelName(this) != TEXT("ValdrisPrologue") ||
         FPackageName::GetLongPackagePath(World->GetPackage()->GetName()) != TEXT("/Game/Eidolon/Maps"))
@@ -87,14 +110,48 @@ void AEidolonValdrisPrologueGameMode::StartPlay()
         }
     }
 
+    for (TActorIterator<AStaticMeshActor> It(World); It; ++It)
+    {
+        if (It->ActorHasTag(TEXT("veyr_after_reveal")))
+        {
+            It->SetActorHiddenInGame(true);
+            Toy = *It;
+        }
+    }
     if (auto* Campaign = GetCampaign())
-        Campaign->CompleteFirstDescentSurfaceReturn();
+    {
+        if (Campaign->HasPendingFirstDescentSurfaceReturn() && !Campaign->CompleteFirstDescentSurfaceReturn())
+            PromptOverride = Display(TEXT("Checkpoint failed. Retry at the Abyss entrance."),
+                                     TEXT("Salvataggio fallito. Riprova all'ingresso dell'Abisso."));
+        RefreshHousehold();
+#if UE_BUILD_DEVELOPMENT
+        if (!EidolonCampaignProbe::Get().Slot.IsEmpty() && Anchors.Num() == 4 && Farewell.IsValid())
+        {
+            const int32 ChapterId = Campaign->CurrentChapter().Id;
+            const int32 Cursor = Campaign->GetFirstDescentCursor();
+            const TCHAR* Next = ChapterId == 1 && Cursor == 0 ? TEXT("veyr_farewell") :
+                ChapterId == 2 && Cursor == Descent ? TEXT("abyss_floor_1") :
+                ChapterId == 2 && Cursor == Dormitory ? TEXT("dormitory_night") :
+                Toy.IsValid() && IsNoahCheckpoint(*Campaign) ? TEXT("meet_riven") : TEXT("other");
+            UE_LOG(LogTemp, Display,
+                TEXT("EIDOLON_QA event=map name=ValdrisPrologue chapter=%d cursor=%d objective=%s"),
+                ChapterId, Cursor, Next);
+        }
+#endif
+    }
+}
+
+void AEidolonValdrisPrologueGameMode::RefreshHousehold()
+{
+    const auto* Campaign = GetCampaign();
+    if (auto* Prop = Toy.Get())
+        Prop->SetActorHiddenInGame(!Campaign || !Campaign->HasVeyrEvidence());
 }
 
 void AEidolonValdrisPrologueGameMode::Interact(AEidolonCharacter* Player)
 {
     auto* Campaign = GetCampaign();
-    if (!Campaign || !Player || Player != UGameplayStatics::GetPlayerCharacter(this, 0) || Player->IsDefeated()) return;
+    if (!UEidolonCampaignSubsystem::UsesAuthoredCampaignSlot() || !Campaign || !Player || Player != UGameplayStatics::GetPlayerCharacter(this, 0) || Player->IsDefeated()) return;
     PromptOverride.Reset();
     const auto Chapter = Campaign->CurrentChapter();
     const auto SaveFailure = [this]()
@@ -116,12 +173,25 @@ void AEidolonValdrisPrologueGameMode::Interact(AEidolonCharacter* Player)
         Dialogue.Reset();
         return;
     }
-    const int32 CompletedFloor = Campaign->GetAuthoredAbyssCompletedFloor();
-    const bool bAuthoredDescent = Chapter.Id == 4 && CompletedFloor >= 1;
+    const bool bAuthoredDescent = Chapter.Id == EidolonAbyss::Chapter;
     if (Chapter.Id != 2 && Chapter.Id != 3 && !bAuthoredDescent) return;
 
     const int32 Cursor = Campaign->GetFirstDescentCursor();
     const bool bSecondDay = Chapter.Id == 3;
+    // Revisiting the bench never submits another quest event or reward.
+    if (bSecondDay && Campaign->HasVeyrEvidence() && Toy.IsValid()
+        && EidolonQuest::CanReachInteractionTarget(*Player, *Toy.Get(), InteractionRange))
+    {
+        const TCHAR* Lines[] = {
+            Display(TEXT("Kael: Who made this little horse?"), TEXT("Kael: Chi ha fatto questo cavallino?")),
+            Display(TEXT("Darius: We made it together for your brother."), TEXT("Darius: L'abbiamo fatto insieme per tuo fratello.")),
+            Display(TEXT("Lyra: Noah takes it to bed every night."), TEXT("Lyra: Noah se lo porta a letto tutte le sere.")),
+            Display(TEXT("Kael: Yesterday there were only four of us."), TEXT("Kael: Ieri eravamo solo in quattro."))
+        };
+        Dialogue = Lines[EvidenceLine];
+        EvidenceLine = (EvidenceLine + 1) % UE_ARRAY_COUNT(Lines);
+        return;
+    }
     if (bSecondDay && Campaign->HasFlag(TEXT("chapter_3_riven_spoken")))
     {
         const auto* Guild = Anchors.Find(Registration);
@@ -135,6 +205,7 @@ void AEidolonValdrisPrologueGameMode::Interact(AEidolonCharacter* Player)
             return;
         }
         if (!Campaign->FinishSecondDay()) SaveFailure();
+        else Dialogue.Reset();
         return;
     }
     if (bAuthoredDescent || bSecondDay || (Cursor >= Descent && Cursor <= Return))
@@ -151,12 +222,24 @@ void AEidolonValdrisPrologueGameMode::Interact(AEidolonCharacter* Player)
         FString Destination = AbyssMap;
         if (bAuthoredDescent)
         {
-            const int32 NextFloor = FMath::Min(CompletedFloor + 1, EidolonAbyss::GuardianFloor);
-            Destination = FString::Printf(TEXT("/Game/Eidolon/Maps/AbyssFloor%03d"), NextFloor);
-            if (CompletedFloor > 1 && !FPackageName::DoesPackageExist(Destination))
-                Destination = FString::Printf(TEXT("/Game/Eidolon/Maps/AbyssFloor%03d"), CompletedFloor);
+            namespace Route = EidolonCampaignEntry;
+            const auto Next = Route::Plan(Campaign->ReadRouteCheckpoint());
+            if (Next.Result != Route::Status::Ready) return;
+            const auto Verified = Route::Resolve(Campaign->ReadRouteCheckpoint(), Next.TargetFloor,
+                Next.ExpectedRevision, [&Destination](int Floor)
+                {
+                    Destination = FString::Printf(TEXT("/Game/Eidolon/Maps/AbyssFloor%03d"), Floor);
+                    return FPackageName::DoesPackageExist(Destination);
+                });
+            if (Verified.Result != Route::Status::Ready)
+            {
+                PromptOverride = FString::Printf(TEXT("%s %d %s"), Display(TEXT("Floor"), TEXT("Piano")),
+                    Next.TargetFloor, Display(TEXT("unavailable. Checkpoint retained. Try again at the entrance."),
+                    TEXT("non disponibile. Salvataggio conservato. Riprova all'ingresso.")));
+                return;
+            }
         }
-        if (!FPackageName::DoesPackageExist(Destination))
+        else if (!FPackageName::DoesPackageExist(Destination))
         {
             PromptOverride = Display(TEXT("The route to the Abyss is unavailable."),
                                      TEXT("Il passaggio per l'Abisso non è disponibile."));
@@ -177,6 +260,11 @@ void AEidolonValdrisPrologueGameMode::Interact(AEidolonCharacter* Player)
     switch (Cursor)
     {
         case Registration:
+#if UE_BUILD_DEVELOPMENT
+            if (!EidolonCampaignProbe::Get().Slot.IsEmpty())
+                UE_LOG(LogTemp, Display, TEXT("EIDOLON_QA event=completed objective=guild_register chapter=%d cursor=%d"),
+                    Campaign->CurrentChapter().Id, Campaign->GetFirstDescentCursor());
+#endif
             Dialogue = Display(TEXT("Registrar: Go down to the first floor and report back alive."),
                                TEXT("Addetto: Scendi al primo piano e torna a rapporto."));
             break;
@@ -185,16 +273,25 @@ void AEidolonValdrisPrologueGameMode::Interact(AEidolonCharacter* Player)
                                TEXT("La mattina seguente, Kael si incamminò verso casa."));
             break;
         case Reveal:
-            Dialogue = Display(TEXT("Noah: Big brother! I've been waiting for you!"),
-                               TEXT("Noah: Fratellone! Ti ho aspettato!"));
+            RefreshHousehold();
+#if UE_BUILD_DEVELOPMENT
+            if (!EidolonCampaignProbe::Get().Slot.IsEmpty() && Toy.IsValid() && IsNoahCheckpoint(*Campaign))
+                UE_LOG(LogTemp, Display, TEXT("EIDOLON_QA event=completed objective=noah_reveal chapter=%d cursor=%d"),
+                    Campaign->CurrentChapter().Id, Campaign->GetFirstDescentCursor());
+#endif
+            Dialogue = Display(TEXT("Noah: Big brother!   Elara: Noah waited up for you all night."),
+                               TEXT("Noah: Fratellone!   Elara: Noah ti ha aspettato tutta la notte."));
+            if (auto* Theme = LoadObject<USoundWave>(nullptr,
+                TEXT("/Game/Eidolon/FirstDescent/Audio/music_valdris_family.music_valdris_family")))
+                UGameplayStatics::PlaySound2D(this, Theme, 0.6f);
             break;
     }
 }
 
 void AEidolonValdrisPrologueGameMode::ReloadCheckpoint()
 {
-    if (auto* Campaign = GetCampaign())
-        Campaign->LoadCampaign();
+    if (auto* Campaign = GetCampaign(); Campaign && !Campaign->LoadCampaign())
+        UE_LOG(LogTemp, Warning, TEXT("Valdris checkpoint unavailable. Keeping the current campaign."));
     UGameplayStatics::OpenLevel(this, PrologueMap);
 }
 
@@ -210,14 +307,18 @@ FString AEidolonValdrisPrologueGameMode::GetPrompt() const
     if (Chapter == 3)
         return Campaign->HasFlag(TEXT("chapter_3_riven_spoken"))
             ? Display(TEXT("Speak to the adventurer outside the Guild."), TEXT("Parla con l'avventuriero fuori dalla Gilda."))
-            : Display(TEXT("Meet Riven on the first floor of the Abyss."), TEXT("Raggiungi Riven al primo piano dell'Abisso."));
-    if (Chapter == 4)
+            : Display(TEXT("Inspect the toy on the bench or meet Riven on floor one."),
+                      TEXT("Esamina il gioco sulla panca o raggiungi Riven al primo piano."));
+    if (Chapter == EidolonAbyss::Chapter)
     {
-        const int32 CompletedFloor = Campaign->GetAuthoredAbyssCompletedFloor();
-        if (CompletedFloor >= 1)
-            return Display(TEXT("Continue the descent at the Abyss entrance."),
-                           TEXT("Prosegui la discesa dall'ingresso dell'Abisso."));
-        return Display(TEXT("Next chapter: the hundredth floor."), TEXT("Prossimo capitolo: il centesimo livello."));
+        const auto Next = EidolonCampaignEntry::Plan(Campaign->ReadRouteCheckpoint());
+        if (Next.Result == EidolonCampaignEntry::Status::PreviewEnd)
+            return Display(TEXT("End of preview. Your progress is saved."),
+                           TEXT("Fine dell'anteprima. Progressi salvati."));
+        if (Next.Result != EidolonCampaignEntry::Status::Ready)
+            return Display(TEXT("Cannot resume from this checkpoint."), TEXT("Impossibile riprendere da questo salvataggio."));
+        return FString::Printf(TEXT("%s %d."), Display(TEXT("Use the Abyss entrance to reach floor"),
+            TEXT("Usa l'ingresso dell'Abisso per raggiungere il piano")), Next.TargetFloor);
     }
     if (Chapter != 2) return {};
 
@@ -239,4 +340,29 @@ FString AEidolonValdrisPrologueGameMode::GetPrompt() const
 FString AEidolonValdrisPrologueGameMode::GetDialogue() const
 {
     return Dialogue;
+}
+
+const AActor* AEidolonValdrisPrologueGameMode::FirstDescentDestination() const
+{
+    const auto* Campaign = GetCampaign();
+    if (!Campaign) return nullptr;
+    const int32 Chapter = Campaign->CurrentChapter().Id;
+    if (Chapter == 1) return Farewell.Get();
+    int32 Step = Descent;
+    if (Chapter == 2)
+    {
+        const int32 Cursor = Campaign->GetFirstDescentCursor();
+        if (Cursor == Registration || Cursor == Dormitory || Cursor == Reveal) Step = Cursor;
+    }
+    else if (Chapter == 3 && Campaign->HasFlag(TEXT("chapter_3_riven_spoken")))
+        Step = Registration;
+    else if (Chapter == EidolonAbyss::Chapter)
+    {
+        if (EidolonCampaignEntry::Plan(Campaign->ReadRouteCheckpoint()).Result != EidolonCampaignEntry::Status::Ready)
+            return nullptr;
+    }
+    else if (Chapter != 3)
+        return nullptr;
+    const auto* Destination = Anchors.Find(Step);
+    return Destination ? Destination->Get() : nullptr;
 }

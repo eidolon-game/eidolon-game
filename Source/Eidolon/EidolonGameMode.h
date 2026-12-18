@@ -16,6 +16,9 @@ public:
     virtual FString GetPrompt() const;
     virtual FString GetNarrative() const;
     virtual FString GetDialogue() const;
+    // A read-only hint. The interaction adapter still checks authority, distance and line of sight.
+    virtual const AActor* FirstDescentDestination() const { return nullptr; }
+    virtual bool UsesFirstDescentHUD() const { return false; }
     virtual bool ShowsArenaObjectiveCounter() const { return true; }
     virtual void RecoverMemory(class AEidolonCharacter* Player);
 private:

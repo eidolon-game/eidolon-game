@@ -5,6 +5,7 @@ editor Python commandlet, omit --validate to create the campaign packages.
 """
 import json
 import os
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -44,7 +45,7 @@ def run_generator(filename, interactive_variable):
         sys.path.insert(0, str(SCRIPTS))
         if interactive_variable:
             os.environ[interactive_variable] = "1"
-        runpy.run_path(str(SCRIPTS / filename), run_name="__main__")
+        return runpy.run_path(str(SCRIPTS / filename), run_name="__main__")
     finally:
         sys.path[:] = original_path
         if interactive_variable:
@@ -52,6 +53,41 @@ def run_generator(filename, interactive_variable):
                 os.environ.pop(interactive_variable, None)
             else:
                 os.environ[interactive_variable] = previous
+
+
+def check_route(project, generators):
+    source = project / "Source/Eidolon/World/EidolonCampaignEntry.h"
+    limit = re.search(r"constexpr int LastAuthoredFloor = (\d+);", source.read_text(encoding="utf-8"))
+    if not limit or int(limit[1]) != len(generators) - 1:
+        raise ValueError("Runtime route limit and campaign generator count disagree")
+    plans = project / "Content/Eidolon/Data/Dungeons"
+    expected = [f"abyss_{i:03d}_authored.json" for i in range(1, len(generators))]
+    if sorted(p.name for p in plans.glob("abyss_[0-9][0-9][0-9]_authored.json")) != expected:
+        raise ValueError("Campaign needs exactly one ordered plan per active floor")
+    for i, name in enumerate(expected, 1):
+        plan = json.loads((plans / name).read_bytes())
+        if (plan.get("floor", i) != i or plan.get("id", f"abyss_{i:03d}") != f"abyss_{i:03d}"
+                or plan.get("requires_completed_floor", i - 1) != i - 1):
+            raise ValueError(f"Wrong floor identity or prerequisite in {name}")
+
+
+def check_binding(index, interactive, namespace):
+    expected = "ValdrisPrologue" if index == 0 else f"AbyssFloor{index:03d}"
+    switches = {2: "EIDOLON_OSSUARY_INTERACTIVE", 5: "EIDOLON_MARROW_INTERACTIVE"}
+    if interactive != switches.get(index):
+        raise ValueError(f"Incorrect interactive switch for {expected}")
+    package = namespace.get("INTERACTIVE_PACKAGE" if interactive else "MAP_PACKAGE")
+    mode = (namespace.get("INTERACTIVE_MODE_PATH") if interactive
+            else namespace.get("MODE_PATH", namespace.get("MODE_CLASS")))
+    if package != "/Game/Eidolon/Maps/" + expected:
+        raise ValueError(f"Campaign generator does not target {expected}")
+    prefix = "/Script/Eidolon."
+    if not mode or not mode.startswith(prefix) or "Survey" in mode or "Arena" in mode:
+        raise ValueError(f"Missing gameplay mode for {expected}")
+    name = mode[len(prefix):]
+    source = PROJECT / "Source/Eidolon"
+    if not any((source / folder / (name + ".cpp")).is_file() for folder in ("", "Dungeons", "World")):
+        raise ValueError(f"Unknown gameplay mode for {expected}: {name}")
 
 
 def write_package_manifest():
@@ -70,7 +106,12 @@ def write_package_manifest():
 
 
 if __name__ == "__main__":
-    for filename, interactive_variable in GENERATORS:
-        run_generator(filename, interactive_variable)
+    sys.path.insert(0, str(SCRIPTS))
+    import first_descent_art
+    first_descent_art.verify()
+    check_route(PROJECT, GENERATORS)
+    for index, (filename, interactive_variable) in enumerate(GENERATORS):
+        bindings = run_generator(filename, interactive_variable)
+        check_binding(index, interactive_variable, bindings)
     if "--validate" not in sys.argv[1:]:
         write_package_manifest()

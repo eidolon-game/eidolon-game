@@ -45,18 +45,18 @@ def bounds_error(left, right):
 
 
 def resolve_axes(expected, imported):
-    """Require one shared orientation and unit conversion across all four pivots."""
+    """Require one shared orientation and unit conversion across all requested meshes."""
     candidates = []
     for scale in (1.0, .01, 100.0):
         for permutation in permutations((1, 2, 3)):
             for signs in product((-1, 1), repeat=3):
                 axes = tuple(axis * sign for axis, sign in zip(permutation, signs))
                 error = max(bounds_error(expected[name], convert_bounds(imported[name], axes, scale))
-                            for name in PARTS)
+                            for name in expected)
                 if error < .35:
                     candidates.append((axes, scale))
     if len(candidates) != 1:
-        raise RuntimeError(f"Mine Borer imported bounds do not identify a unique assembly orientation: {candidates}")
+        raise RuntimeError(f"Imported bounds do not identify a unique assembly orientation: {candidates}")
     return candidates[0]
 
 

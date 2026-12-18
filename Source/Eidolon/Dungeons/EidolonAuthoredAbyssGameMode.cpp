@@ -5,6 +5,7 @@
 #include "../EidolonArenaEnemy.h"
 #include "../EidolonCampaignSubsystem.h"
 #include "../EidolonCharacter.h"
+#include "../World/EidolonCampaignEntry.h"
 #include "../Quest/EidolonFirstDescentInteraction.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMeshActor.h"
@@ -157,10 +158,22 @@ void AEidolonAuthoredAbyssGameMode::Interact(AEidolonCharacter* Player)
         if (!CanInteractAt(*Player, Exit.Get())) return;
         if (!bCompleted && !SaveFloorCompletion(*Campaign, Producer::Traversal, Campaign->GetAuthoredAbyssRevision()))
             return;
-        const FString Destination = FPaths::Combine(MapFolder, FloorName(Encounter.Floor + 1));
+        // At the preview boundary only allow a physical return to the prologue.
+        // No story event, chapter advance, or fabricated floor 22.
+        const auto Next = EidolonCampaignEntry::PlanExit(Campaign->ReadRouteCheckpoint(), Encounter.Floor);
+        const bool bReturn = Next.Result == EidolonCampaignEntry::Status::PreviewEnd;
+        if (!bReturn && Next.Result != EidolonCampaignEntry::Status::Ready)
+        {
+            Notice = Display(TEXT("This stair does not match your checkpoint."),
+                             TEXT("Questa scala non corrisponde al salvataggio."));
+            return;
+        }
+        const FString Destination = bReturn ? FString(TEXT("/Game/Eidolon/Maps/ValdrisPrologue"))
+            : FPaths::Combine(MapFolder, FloorName(Next.TargetFloor));
         if (!FPackageName::DoesPackageExist(Destination))
         {
-            Notice = Display(TEXT("The route below is unavailable."), TEXT("Il passaggio verso il livello inferiore non è disponibile."));
+            Notice = Display(TEXT("Route unavailable. Your progress is saved."),
+                             TEXT("Passaggio non disponibile. Progressi salvati."));
             return;
         }
         UGameplayStatics::OpenLevel(this, FName(*Destination));
@@ -304,6 +317,10 @@ FString AEidolonAuthoredAbyssGameMode::GetPrompt() const
         return Display(TEXT("Enter after completing the previous descent."), TEXT("Entra dopo aver completato la discesa precedente."));
 
     const auto Encounter = GetEncounter();
+    if (Encounter.Floor == EidolonCampaignEntry::LastAuthoredFloor &&
+        EidolonCampaignEntry::Plan(Campaign->ReadRouteCheckpoint()).Result == EidolonCampaignEntry::Status::PreviewEnd)
+        return Display(TEXT("End of preview. Use the stairs to return to Valdris."),
+                       TEXT("Fine dell'anteprima. Usa le scale per tornare a Valdris."));
     if (Campaign->GetAuthoredAbyssCompletedFloor() >= Encounter.Floor)
         return Display(TEXT("Interact at the stairs down."), TEXT("Interagisci alla scala verso il basso."));
     if (Encounter.IsTraversal() || !Encounter.CompletionControlTag.IsNone()) return GetControlPrompt();
